@@ -4429,6 +4429,7 @@ function renderEmployees(){
   // same payment types as the table, but no call was found for the phone => can't be credited to an employee
   const unmatched = payments.filter(p=>p.countsAsEmployeeRevenue && !p.attributedEmployee);
   const unmatchedAmount = unmatched.reduce((s,p)=>s+p.amount,0);
+  window.__empUnmatched = unmatched;
   makeChart('emp-attribution-chart', {
     type:'doughnut',
     data:{ labels:['مطابق لموظف','يحتاج مراجعة (بدون تطابق)'], datasets:[{ data:[moneyRows.reduce((s,r)=>s+r.salesCount,0), unmatched.length], backgroundColor:['#10b981','#ef4444'], borderWidth:0 }]},
@@ -4484,7 +4485,7 @@ function renderEmployees(){
     <thead><tr><th>#</th><th>الموظف</th><th>عدد الدفعات</th><th>إجمالي الفلوس المحصلة</th><th>التارجت</th><th>% تحقيق</th><th></th></tr></thead>
     <tbody>${mRows || emptyRow(7,'لا توجد بيانات')}
     <tr style="border-top:2px solid var(--border);"><td></td><td><b>الإجمالي</b></td><td><b>${fmtNum(moneyTotals.salesCount)}</b></td><td><b>${fmtMoney(moneyTotals.revenue)}</b></td><td><b>${fmtMoney(moneyTotals.target)}</b></td><td><b>${totalTargetPct===null?'—':fmtPct(totalTargetPct)}</b></td><td></td></tr>
-    <tr><td></td><td>⚠️ يحتاج مراجعة يدوية (بدون تطابق موبايل)</td><td>${fmtNum(unmatched.length)}</td><td>${fmtMoney(unmatchedAmount)}</td><td></td><td></td><td></td></tr>
+    <tr><td></td><td>⚠️ يحتاج مراجعة يدوية (بدون تطابق موبايل)</td><td>${fmtNum(unmatched.length)}</td><td>${fmtMoney(unmatchedAmount)}</td><td></td><td></td><td>${unmatched.length ? `<a href="javascript:void(0)" onclick="openEmpUnmatched()" style="color:var(--purple); font-size:12.5px;">تفاصيل</a>` : ''}</td></tr>
     </tbody>`;
   renderEmployeeAdvancedReports();
   renderRealFollowupReport();
@@ -5906,6 +5907,33 @@ function renderMktBranchTable(){
       + `<tr style="border-top:2px solid var(--border); background:var(--panel-2);"><td><b>Grand Total</b></td><td><b>${cell('Not reg', vis.filter(v=>!isPaid(v)))}</b></td><td><b>${cell('Paid', vis.filter(isPaid))}</b></td><td><b>${cell('Total', vis)}</b></td><td><b>${pc(GP,G)}</b></td><td><b>${pc(GP,G)}</b></td></tr>` : emptyRow(6,'مفيش زوار فروع في الفترة دي')}</tbody>`;
 }
 
+/* "يحتاج مراجعة يدوية" drill (الفلوس والتارجت لكل موظف):
+   payments that count as employee revenue but have no Leads/Received call with the same phone.
+   Shows why it didn't match and, as a hint only, a call with the same customer NAME (not confirmed). */
+function openEmpUnmatched(){
+  const list = (window.__empUnmatched || []).slice().sort((a,b)=>(a.date||0)-(b.date||0));
+  const F = window.DATA_FULL;
+  const norm = s=> String(s||'').toLowerCase().replace(/[\u064B-\u065F\u0670]/g,'').replace(/[أإآ]/g,'ا').replace(/ى/g,'ي').replace(/ة/g,'ه').replace(/[^a-z0-9\u0600-\u06FF]+/g,'');
+  const byName = new Map();
+  ((F && F.allCalls) || []).forEach(c=>{
+    const k = norm(c.name); if(k.length < 4) return;
+    if(!byName.has(k)) byName.set(k, []);
+    byName.get(k).push(c);
+  });
+  const hint = p=>{
+    const cs = byName.get(norm(p.studentName)); if(!cs || !cs.length) return '—';
+    const last = cs.slice().sort((a,b)=>(a.datetime||0)-(b.datetime||0))[cs.length-1];
+    const agents = new Set(cs.map(c=>c.agent).filter(Boolean));
+    return `${esc(last.agent||'—')} — ${esc(last.channel||'')} — ${esc(last.mobile1||'—')}${agents.size>1 ? ` (+${agents.size-1} موظف تاني)` : ''}`;
+  };
+  const tot = list.reduce((x,p)=>x+p.amount,0);
+  document.getElementById('drill-modal-title').textContent = `⚠️ يحتاج مراجعة يدوية — ${fmtNum(list.length)} دفعة (${fmtMoney(tot)})`;
+  document.getElementById('drill-modal-table').innerHTML = `
+    <thead><tr><th>التاريخ</th><th>الاسم</th><th>الموبايل</th><th>سبب عدم التطابق</th><th>اقتراح بالاسم (مش مؤكد)</th><th>نوع الدفع</th><th>الفرع</th><th>اللغة</th><th>المبلغ</th></tr></thead>
+    <tbody>${list.length ? list.map(p=>`<tr><td>${dayKey(p.date)||'—'}</td><td>${esc(p.studentName||'—')}</td><td dir="ltr" style="text-align:right;">${esc(p.phone||'—')}</td><td>${p.phone ? 'الرقم مش موجود في Leads ولا Received' : 'الدفعة من غير رقم موبايل'}</td><td>${hint(p)}</td><td>${esc(p.paymentType||p.type||'—')}</td><td>${esc(p.location||'—')}</td><td>${esc(p.track||'—')}</td><td><b>${fmtMoney(p.amount)}</b></td></tr>`).join('')
+      + `<tr style="border-top:2px solid var(--border);"><td><b>الإجمالي</b></td><td colspan="7"></td><td><b>${fmtMoney(tot)}</b></td></tr>` : emptyRow(9,'لا يوجد')}</tbody>`;
+  document.getElementById('drill-modal-overlay').style.display = 'flex';
+}
 function openMktPayments(title, list){
   const rows = list.slice().sort((a,b)=>(a.date||0)-(b.date||0));
   const tot = rows.reduce((x,p)=>x+p.amount,0);
