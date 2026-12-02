@@ -865,10 +865,31 @@ function normPhone(v){
 function toDate(v){
   if(!v) return null;
   if(v instanceof Date) return isNaN(v) ? null : v;
+  if(typeof v === 'string' && /^\d{5}(\.\d+)?$/.test(v.trim())) v = parseFloat(v);
+  // Excel / Sheets serial number (days since 1899-12-30), e.g. 46338.5
+  if(typeof v === 'number' && v > 20000 && v < 80000){
+    const u = new Date(Math.round((v-25569)*86400000));
+    return isNaN(u) ? null : new Date(u.getUTCFullYear(), u.getUTCMonth(), u.getUTCDate(), u.getUTCHours(), u.getUTCMinutes(), u.getUTCSeconds());
+  }
   let d = new Date(v);
   if(!isNaN(d)) return d;
   const m = String(v).match(/^(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2})/);
   if(m){ d = new Date(m[1]); if(!isNaN(d)) return d; }
+  // Fallbacks for text dates the browser can't parse: Arabic digits, dd/mm/yyyy, yyyy/mm/dd, AM/PM (ص/م)
+  const str = String(v).trim()
+    .replace(/[\u0660-\u0669]/g, x=>String(x.charCodeAt(0)-1632))
+    .replace(/[\u06F0-\u06F9]/g, x=>String(x.charCodeAt(0)-1776));
+  const mk = (y,mo,da,hh,mi,ss,ap)=>{
+    hh = hh ? +hh : 0;
+    if(ap){ const pm = /^[Pp]|\u0645/.test(ap); if(pm && hh<12) hh += 12; if(!pm && hh===12) hh = 0; }
+    const dt = new Date(+y, +mo-1, +da, hh, +(mi||0), +(ss||0));
+    return (!isNaN(dt) && dt.getMonth()===(+mo-1) && dt.getDate()===+da) ? dt : null;
+  };
+  const tail = '(?:[ ,T]+(\\d{1,2}):(\\d{2})(?::(\\d{2}))?\\s*([APap][Mm]|[\\u0635\\u0645])?)?$';
+  let r = str.match(new RegExp('^(\\d{1,2})[\\/\\-.](\\d{1,2})[\\/\\-.](\\d{4})'+tail));
+  if(r){ const x = mk(r[3], r[2], r[1], r[4], r[5], r[6], r[7]); if(x) return x; }
+  r = str.match(new RegExp('^(\\d{4})[\\/\\-.](\\d{1,2})[\\/\\-.](\\d{1,2})'+tail));
+  if(r){ const x = mk(r[1], r[2], r[3], r[4], r[5], r[6], r[7]); if(x) return x; }
   return null;
 }
 function monthKey(d){
@@ -1057,6 +1078,30 @@ function resolveAgentField(row){
 }
 
 function processAllData(raw){
+  // Data health: how many raw rows have a missing/invalid date or are out of chronological order.
+  const health = (function(){
+    const chk = (rows, key, label)=>{
+      let invalid = 0, outOfOrder = 0, prev = null, min = null, max = null; const badRows = [], samples = [];
+      (rows||[]).forEach((r,i)=>{
+        const d = toDate(r[key]);
+        if(!d){
+          invalid++;
+          if(badRows.length < 5) badRows.push(i+2);
+          if(samples.length < 3){ const sv = (r[key]===null||r[key]===undefined||r[key]==='') ? '(فاضي)' : String(r[key]); if(!samples.includes(sv)) samples.push(sv); }
+          return;
+        }
+        if(prev && d < prev) outOfOrder++;
+        prev = d;
+        if(!min || d < min) min = d;
+        if(!max || d > max) max = d;
+      });
+      const first = (rows||[])[0];
+      const headerMissing = !!first && !(key in first);
+      const keys = first ? Object.keys(first).slice(0, 25) : [];
+      return { label, key, rows:(rows||[]).length, valid:(rows||[]).length-invalid, invalid, outOfOrder, badRows, samples, min, max, headerMissing, keys };
+    };
+    return [chk(raw.received,'DateTime','Received'), chk(raw.leads,'DateTime','Leads'), chk(raw.payments,'Date','Payments')];
+  })();
   const received = raw.received
     .filter(r => String(r['Not Reg / Reg / Paid']||'').trim() !== 'Old Student')
     .map(r=>({
@@ -1083,6 +1128,9 @@ function processAllData(raw){
     origin: pickOrigin(r),
     sheetAgent: (r['Agent']!==null && r['Agent']!==undefined && String(r['Agent']).trim()) ? String(r['Agent']).trim() : null
   }));
+  // Sheet order must never matter: sort calls chronologically (stable; empty dates first).
+  const byDt = (a,b)=>(a.datetime||0)-(b.datetime||0);
+  received.sort(byDt); leads.sort(byDt);
   const allCalls = received.concat(leads).filter(c=>c.agent);
 
   function expandFollowupHistory(rows, channel){
@@ -1196,6 +1244,19 @@ function processAllData(raw){
     p.isCoreNewSale = /\(new comer/i.test(p.paymentType || '');
     p.fullPrice = extractFullPrice(p.paymentType);
   });
+  // Sheet order must never matter. Chronological; on the SAME date/time the core sale goes
+  // before other rows and Rest-Of-Money last (so a ROM never lands "before" its own sale),
+  // then by numeric Receipt ID.
+  (function(){
+    const rank = p=> p.isCoreNewSale ? 0 : (p.isRestOfMoney ? 2 : 1);
+    const rid = p=>{ const n = parseFloat(String(p.receiptId===undefined||p.receiptId===null?'':p.receiptId).replace(/[^0-9.]/g,'')); return isNaN(n) ? null : n; };
+    payments.sort((a,b)=>{
+      const d = (a.date||0)-(b.date||0); if(d) return d;
+      const r = rank(a)-rank(b); if(r) return r;
+      const ra = rid(a), rb = rid(b);
+      return (ra!==null && rb!==null && ra!==rb) ? ra-rb : 0;
+    });
+  })();
 
   // Rest Of Money: same-month check against most recent PRIOR payment for same phone+track
   const byPhoneTrack = new Map();
@@ -1423,7 +1484,7 @@ function processAllData(raw){
   );
 
   return { received, leads, allCalls, followups, leadHistoryActions, followupCustomers, callIndex,
-    lastReceivedByPhone, lastLeadByPhone, firstLeadByPhone, resolveAliases, students, payments,
+    lastReceivedByPhone, lastLeadByPhone, firstLeadByPhone, resolveAliases, students, payments, health,
     timeToClose, conversionSpeed, corePaidPhones, avgOfferByTrack, avgOfferOverall, debtBlocks, raw };
 }
 
@@ -1716,6 +1777,24 @@ function renderAllPages(){
     <div class="page" id="page-compare">${compareTemplate()}</div>
   `;
   mc.innerHTML = html;
+  try{
+    const H = (window.DATA_FULL && window.DATA_FULL.health) || [];
+    if(H.length){
+      const dfmt = d=> d ? dayKey(d) : '—';
+      const bad = H.some(h=>h.invalid || h.headerMissing);
+      const b = document.createElement('div');
+      b.className = 'badge-note'; b.id = 'data-health-banner';
+      b.style.cssText = 'margin:0 0 12px; line-height:1.9;' + (bad ? ' border:1px solid var(--red);' : '');
+      b.innerHTML = '🩺 <b>فحص الداتا</b><br>' + H.map(h=>{
+        let line = `<b>${h.label}</b>: ${fmtNum(h.rows)} صف في الشيت — ${fmtNum(h.valid)} بتاريخ صالح (من ${dfmt(h.min)} إلى ${dfmt(h.max)})`;
+        if(h.headerMissing) line += `<br><span style="color:var(--red);">⚠️ العمود "${h.key}" مش موجود في الشيت! الأعمدة اللي وصلت: ${h.keys.map(esc).join(' ، ')} — غالبًا الهيدر اتحرك أو اتغيّر اسمه.</span>`;
+        else if(h.invalid) line += `<br><span style="color:var(--red);">⚠️ ${fmtNum(h.invalid)} صف تاريخه فاضي أو مش مفهوم → مش بيظهروا في أي تقرير زمني. أمثلة للقيم: ${h.samples.map(x=>`<code>${esc(x)}</code>`).join(' ، ')} (صفوف تقريبية: ${h.badRows.join('، ')})</span>`;
+        if(h.outOfOrder) line += `<br>↕️ ${fmtNum(h.outOfOrder)} صف مش مترتب بالتاريخ — الداشبورد رتّبهم تلقائي.`;
+        return line;
+      }).join('<br>');
+      mc.insertBefore(b, mc.firstChild);
+    }
+  }catch(e){ console.error('health banner failed', e); }
   [renderOverview, renderCalls, renderTotal, renderVisitors, renderEmployees, renderMoney, renderMarketing, renderFunnel, renderCompare].forEach(fn=>{
     try{ fn(); }catch(err){ console.error(fn.name+' failed:', err); }
   });
@@ -2888,6 +2967,35 @@ function exportTableToExcel(tableId, filename){
     if(!table || !table.rows || !table.rows.length){ alert('لا يوجد بيانات للتصدير دلوقتي'); return; }
     const wb = XLSX.utils.table_to_book(table, {sheet:'Report'});
     XLSX.writeFile(wb, (filename||'report') + '.xlsx');
+  }catch(e){
+    console.error('Export failed', e);
+    alert('حصل خطأ أثناء التصدير');
+  }
+}
+
+/* Excel export for "الفلوس والتارجت لكل موظف": sheet 1 = summary (with the targets typed in the page),
+   sheet 2 = every payment behind the numbers, including the ⚠️ unmatched ones. */
+function exportEmpMoneyExcel(){
+  try{
+    const X = window.__empMoneyExport;
+    if(!X || !X.moneyRows){ alert('لا يوجد بيانات للتصدير دلوقتي'); return; }
+    const dstr = d=> d ? dayKey(d) : '';
+    const sum = [['#','الموظف','عدد الدفعات','إجمالي الفلوس المحصلة','التارجت','% تحقيق']];
+    X.moneyRows.forEach((r,i)=> sum.push([i+1, r.emp, r.salesCount, r.revenue, r.target||'', r.targetPct===null ? '' : Math.round(r.targetPct*10)/10]));
+    sum.push(['', 'الإجمالي', X.moneyTotals.salesCount, X.moneyTotals.revenue, X.moneyTotals.target||'', X.totalTargetPct===null ? '' : Math.round(X.totalTargetPct*10)/10]);
+    sum.push(['', '⚠️ يحتاج مراجعة يدوية (بدون تطابق موبايل)', X.unmatched.length, X.unmatchedAmount, '', '']);
+    const det = [['الموظف','اسم العميل','رقم الموبايل','المبلغ','التاريخ','نوع الدفعة']];
+    X.moneyRows.forEach(r=>{
+      r.empPayments.slice().sort((a,b)=>b.amount-a.amount).forEach(p=> det.push([r.emp, p.studentName||'', p.phone||'', p.amount, dstr(p.date), p.paymentType||'']));
+    });
+    X.unmatched.slice().sort((a,b)=>(a.date||0)-(b.date||0)).forEach(p=> det.push(['⚠️ بدون تطابق موبايل', p.studentName||'', p.phone||'', p.amount, dstr(p.date), p.paymentType||'']));
+    const wb = XLSX.utils.book_new();
+    const w1 = XLSX.utils.aoa_to_sheet(sum); w1['!cols'] = [{wch:5},{wch:38},{wch:13},{wch:22},{wch:14},{wch:11}];
+    const w2 = XLSX.utils.aoa_to_sheet(det); w2['!cols'] = [{wch:30},{wch:30},{wch:16},{wch:12},{wch:12},{wch:40}];
+    XLSX.utils.book_append_sheet(wb, w1, 'الفلوس والتارجت');
+    XLSX.utils.book_append_sheet(wb, w2, 'تفاصيل الدفعات');
+    const f = window.FILTER || {};
+    XLSX.writeFile(wb, `employee_money_target_${f.from||''}_${f.to||''}.xlsx`);
   }catch(e){
     console.error('Export failed', e);
     alert('حصل خطأ أثناء التصدير');
@@ -4268,7 +4376,7 @@ function employeesTemplate(){
     </div>
 
     <div class="panel">
-      <div class="panel-title"><span class="bar"></span> الفلوس والتارجت لكل موظف</div>
+      <div class="panel-title" style="display:flex; align-items:center; justify-content:space-between; gap:10px;"><span><span class="bar"></span> الفلوس والتارجت لكل موظف</span><button class="btn" style="padding:4px 10px; font-size:11px;" onclick="exportEmpMoneyExcel()">⬇️ Excel</button></div>
       <div class="badge-note">🟢 التارجت = 75% فأكتر &nbsp;|&nbsp; 🔴 أقل من 75% &nbsp;&nbsp;•&nbsp;&nbsp; التارجت بيتحفظ في المتصفح أوتوماتيك</div>
     <div class="badge-note" style="line-height:1.9;">الفلوس = دفعات <b>New Comer + Rest Of Money</b> (نفس شهر العرض) المنسوبة للموظف اللي كان <b>آخر واحد كلّم العميل</b>، بتاريخ دفع جوه الفترة — يعني بتشمل أي عميل دفع في الشهر ده حتى لو أول تواصل معاه من شهور قديمة. الصف ⚠️ = نفس نوع الدفعات بس مفيش مكالمة بنفس رقمها فمش ممكن تتنسب لموظف.</div>
       <div style="overflow:auto;"><table id="emp-money-table"></table></div>
@@ -4481,6 +4589,7 @@ function renderEmployees(){
       </td>
     </tr>`;
   }).join('');
+  window.__empMoneyExport = { moneyRows, moneyTotals, totalTargetPct, unmatched, unmatchedAmount };
   document.getElementById('emp-money-table').innerHTML = `
     <thead><tr><th>#</th><th>الموظف</th><th>عدد الدفعات</th><th>إجمالي الفلوس المحصلة</th><th>التارجت</th><th>% تحقيق</th><th></th></tr></thead>
     <tbody>${mRows || emptyRow(7,'لا توجد بيانات')}
