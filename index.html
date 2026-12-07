@@ -4398,12 +4398,17 @@ function renderEmployees(){
   const revenuePayments = payments.filter(p=>p.countsAsEmployeeRevenue && p.attributedEmployee);
   const employees = Array.from(new Set(allCalls.map(c=>c.agent).filter(Boolean)))
     .filter(e=>!isExcludedAgent(e));
+  // Money can belong to an employee with NO calls in the selected period (e.g. someone who left,
+  // whose customers paid later). Include everyone who is credited with revenue, not only call-makers.
+  const allEmps = Array.from(new Set(employees.concat(
+      revenuePayments.flatMap(p=>[p.attributedEmployee, p.receivedChannelEmployee, p.leadsChannelEmployee]).filter(Boolean)
+    ))).filter(e=>!isExcludedAgent(e));
   const empTargets = loadManual('empTargets', {});
 
   const finalLeadRows = dedupedLeadsAll();
 
   function buildReceivedStats(){
-    return employees.map(emp=>{
+    return allEmps.map(emp=>{
       const calls = allCalls.filter(c=>c.agent===emp && c.channel==='Received');
       const total = calls.length;
       const notReg = calls.filter(c=>c.regStatus==='Not Registered Yet').length;
@@ -4415,11 +4420,11 @@ function renderEmployees(){
       const revenue = revenuePayments.filter(p=>p.receivedChannelEmployee===emp).reduce((s,p)=>s+p.amount,0);
       const convPct = uniqueCustomers? (paid/uniqueCustomers*100) : 0;
       return {emp, total, uniqueCustomers, notReg, registered, paid, convPct, english, german, revenue};
-    }).filter(r=>r.total>0).sort((a,b)=>b.total-a.total);
+    }).filter(r=>r.total>0 || r.revenue>0).sort((a,b)=>(b.total-a.total) || (b.revenue-a.revenue));
   }
 
   function buildLeadsStats(){
-    return employees.map(emp=>{
+    return allEmps.map(emp=>{
       const calls = finalLeadRows.filter(c=>c.agent===emp);
       const total = calls.length;
       const notReg = calls.filter(c=>c.regStatus==='Not Registered Yet').length;
@@ -4435,7 +4440,7 @@ function renderEmployees(){
       const paidAnswered = paymentAfterCallCount(answeredCalls);
       const convPct = answered? (paidAnswered/answered*100) : 0;
       return {emp, total, uniqueCustomers, answered, notReg, registered, paid, paidAnswered, convPct, english, german, revenue};
-    }).filter(r=>r.total>0).sort((a,b)=>b.total-a.total);
+    }).filter(r=>r.total>0 || r.revenue>0).sort((a,b)=>(b.total-a.total) || (b.revenue-a.revenue));
   }
 
   function renderChannelTable(tableId, stats, totalLabel, channel){
@@ -4518,12 +4523,12 @@ function renderEmployees(){
     });
   }
 
-  const moneyRows = employees.map(emp=>{
+  const moneyRows = allEmps.map(emp=>{
     const empPayments = revenuePayments.filter(p=>p.attributedEmployee===emp);
     const revenue = empPayments.reduce((s,p)=>s+p.amount,0);
     const target = empTargets[emp] || 0;
     const targetPct = target ? (revenue/target*100) : null;
-    return { emp, revenue, salesCount: empPayments.length, target, targetPct, empPayments };
+    return { emp, revenue, salesCount: empPayments.length, target, targetPct, empPayments, inactive: !employees.includes(emp) };
   }).filter(r=>r.revenue>0 || r.target>0)
     .sort((a,b)=>b.revenue-a.revenue);
   window._moneyRows = moneyRows;
@@ -4570,7 +4575,7 @@ function renderEmployees(){
     ).join('');
     return `<tr>
       <td><span class="rank-badge ${badge}">${i+1}</span></td>
-      <td>${esc(r.emp)}</td>
+      <td>${esc(r.emp)}${r.inactive ? ' <span style="font-size:11px; color:var(--text-dim);" title="الموظف ده معندوش مكالمات في الفترة المختارة، بس عملاء كلّمهم قبل كده دفعوا فيها">(مفيش نشاط في الفترة)</span>' : ''}</td>
       <td>${fmtNum(r.salesCount)}</td>
       <td><b>${fmtMoney(r.revenue)}</b></td>
       <td><input type="number" style="width:110px;" value="${r.target||''}" placeholder="التارجت"
