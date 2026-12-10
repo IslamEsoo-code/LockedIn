@@ -1354,8 +1354,10 @@ function processAllData(raw){
     p.leadsChannelEmployee = leadCall ? leadCall.agent : null;
     const firstRec = lookupInChannelMap(p.phone, firstReceivedByPhone, resolveAliases, true);
     p.receivedFirstContactMonth = firstRec ? monthKey(firstRec.datetime) : null;
+    p.firstRecCall = firstRec || null;
     const firstLead = lookupInChannelMap(p.phone, firstLeadByPhone, resolveAliases, true);
     p.leadsFirstContactMonth = firstLead ? monthKey(firstLead.datetime) : null;
+    p.firstLeadCall = firstLead || null;
   });
 
   payments.forEach(p=>{
@@ -2920,6 +2922,33 @@ function drillCampaignPaid(channel, key){
     <thead><tr><th>الاسم</th><th>الموبايل</th><th>الأصل (Agent في الشيت)</th><th>Source</th><th>الموظف (واخد الأكشن)</th><th>الفرع</th><th>تاريخ الليد</th><th>بيانات إضافية من الشيت</th><th>المدفوع</th><th>إجمالي العرض</th></tr></thead>
     <tbody>${rows.length ? rows.map(r=>`<tr><td>${esc(r.name)}</td><td dir="ltr" style="text-align:right;">${esc(r.phone)}</td><td><b>${esc(r.guess)}</b></td><td>${esc(r.source)}</td><td>${esc(r.agent)}</td><td>${esc(r.branch)}</td><td>${esc(iso(r.date))}</td><td>${esc(r.extra)}</td><td><b>${fmtMoney(r.paid)}</b></td><td>${fmtMoney(r.offer)}</td></tr>`).join('')
       + `<tr><td colspan="10" style="color:var(--text-dim); font-size:12px;">"الأصل" = عمود Agent في شيت الليدز لأول سجل للعميل (System أو الموظف اللي ضافه)، ولو الـ Source فيه website/wordpress بيظهر WordPress. "الموظف (واخد الأكشن)" = آخر موظف اتعامل مع الليد (Last Call By).</td></tr>` : emptyRow(10,'لا يوجد بيانات')}</tbody>`;
+  document.getElementById('drill-modal-overlay').style.display = 'flex';
+}
+/* "تفاصيل" for the three "إيراد العملاء الجدد — من داتا شهر إيه" tables:
+   the customers who paid in the current month, grouped by the month they FIRST appeared
+   (Received call / Lead), with the date of that first appearance, who handled them and how long until they paid. */
+function drillOriginMonth(kind, m){
+  const ctx = window.__originCtx; if(!ctx) return;
+  const firstOf = p=>{ const a = p.receivedFirstContactMonth, b = p.leadsFirstContactMonth; if(a && b) return a < b ? a : b; return a || b || null; };
+  const monthOf = p=> kind==='received' ? p.receivedFirstContactMonth : (kind==='leads' ? p.leadsFirstContactMonth : firstOf(p));
+  const list = ctx.curNewSale.filter(p=>{ const x = monthOf(p); return x && (m===null || x===m); });
+  const dt = d=> d ? new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,16).replace('T',' ') : '—';
+  const days = (a,b)=> (a && b) ? Math.max(0, Math.round((b-a)/86400000)) : null;
+  const rows = list.map(p=>{
+    const rc = p.firstRecCall, lc = p.firstLeadCall;
+    const rd = rc ? rc.datetime : null, ld = lc ? lc.datetime : null;
+    const firstD = (rd && ld) ? (rd < ld ? rd : ld) : (rd || ld);
+    return { p, rd, ld, firstD, agentR: p.receivedChannelEmployee||'—', agentL: p.leadsChannelEmployee||'—',
+      src: (lc && lc.source) || (rc && rc.source) || '—', ch: rc && lc ? 'Received + Leads' : (rc ? 'Received' : 'Leads'),
+      gap: days(firstD, p.date) };
+  }).sort((a,b)=>(a.firstD||0)-(b.firstD||0));
+  const tot = rows.reduce((x,r)=>x+r.p.amount,0);
+  const label = kind==='received' ? 'Received' : (kind==='leads' ? 'Leads' : 'Leads + Received');
+  document.getElementById('drill-modal-title').textContent = `دافعين — ${label} — ${m===null ? 'كل الشهور' : 'أول ظهور في ' + monthLabel(m)} (${rows.length} — ${fmtMoney(tot)})`;
+  document.getElementById('drill-modal-table').innerHTML = `
+    <thead><tr><th>الاسم</th><th>الموبايل</th><th>القناة</th><th>تاريخ نزول الليد (Leads)</th><th>تاريخ مكالمة Received</th><th>موظف Received</th><th>موظف Leads</th><th>Source</th><th>تاريخ الدفع</th><th>أيام لحد الدفع</th><th>المدفوع</th><th>إجمالي العرض</th><th>الفرع</th><th>اللغة</th></tr></thead>
+    <tbody>${rows.length ? rows.map(r=>`<tr><td>${esc(r.p.studentName||'—')}</td><td dir="ltr" style="text-align:right;">${esc(r.p.phone||'—')}</td><td>${r.ch}</td><td>${esc(dt(r.ld))}</td><td>${esc(dt(r.rd))}</td><td>${esc(r.agentR)}</td><td>${esc(r.agentL)}</td><td>${esc(r.src)}</td><td>${esc(dt(r.p.date).slice(0,10))}</td><td>${r.gap===null?'—':fmtNum(r.gap)}</td><td><b>${fmtMoney(r.p.amount)}</b></td><td>${r.p.fullPrice!==null && r.p.fullPrice!==undefined ? fmtMoney(r.p.fullPrice) : '—'}</td><td>${esc(r.p.location||'—')}</td><td>${esc(r.p.track||'—')}</td></tr>`).join('')
+      + `<tr style="border-top:2px solid var(--border);"><td><b>الإجمالي</b></td><td colspan="9"></td><td><b>${fmtMoney(tot)}</b></td><td colspan="3"></td></tr>` : emptyRow(14,'لا يوجد بيانات')}</tbody>`;
   document.getElementById('drill-modal-overlay').style.display = 'flex';
 }
 function openDrillModal(title, list){
@@ -5086,6 +5115,8 @@ function renderMoney(){
       <div class="kpi-card"><div class="kpi-value">${curNewSale.length? fmtMoney(curTotal/curNewSale.length):'—'}</div><div class="kpi-label">متوسط قيمة العرض</div></div>
     `;
 
+    window.__originCtx = { curNewSale, curMonth };
+    const detLink = (kind, m)=> `<a href="javascript:void(0)" onclick='drillOriginMonth(${JSON.stringify(kind)}, ${m===null ? 'null' : JSON.stringify(m)})' style="color:var(--purple); font-size:12.5px;">تفاصيل</a>`;
     function renderDataMonthTable(tableId, titleId, channelKey, channelLabel){
       document.getElementById(titleId).textContent = `إيراد ${channelLabel} لشهر ${monthLabel(curMonth)} — من داتا شهر إيه`;
       const withMonth = curNewSale.filter(p=>p[channelKey]);
@@ -5095,7 +5126,7 @@ function renderMoney(){
       const entries = mapToSortedEntries(byMonth, false);
       const noMatch = curNewSale.length - withMonth.length;
       document.getElementById(tableId).innerHTML = `
-        <thead><tr><th>شهر أول ظهور العميل</th><th>عدد العملاء</th><th>الإيراد</th><th>%</th></tr></thead>
+        <thead><tr><th>شهر أول ظهور العميل</th><th>عدد العملاء</th><th>الإيراد</th><th>%</th><th></th></tr></thead>
         <tbody>${entries.map(([m,rev])=>{
           const isCur = m===curMonth;
           const pct = total? rev/total*100 : 0;
@@ -5103,11 +5134,12 @@ function renderMoney(){
             <td>${monthLabel(m)} ${isCur?'<span class="pill match">جديد</span>':'<span class="pill fallback">قديم</span>'}</td>
             <td>${fmtNum(countByMonth.get(m)||0)}</td>
             <td><b>${fmtMoney(rev)}</b></td>
-            <td>${fmtPct(pct)}</td>
+ <td>${fmtPct(pct)}</td>
+            <td>${detLink(channelLabel.toLowerCase(), m)}</td>
           </tr>`;
-        }).join('') || emptyRow(4,'لا توجد بيانات')}
-        <tr style="border-top:2px solid var(--border);"><td><b>الإجمالي (مطابق)</b></td><td><b>${fmtNum(withMonth.length)}</b></td><td><b>${fmtMoney(total)}</b></td><td><b>100%</b></td></tr>
-        ${noMatch? `<tr><td colspan="4" style="color:var(--text-dim); font-size:12px;">+ ${fmtNum(noMatch)} عرض مفيهم تطابق مع ${channelLabel} خالص</td></tr>` : ''}
+        }).join('') || emptyRow(5,'لا توجد بيانات')}
+        <tr style="border-top:2px solid var(--border);"><td><b>الإجمالي (مطابق)</b></td><td><b>${fmtNum(withMonth.length)}</b></td><td><b>${fmtMoney(total)}</b></td><td><b>100%</b></td><td>${withMonth.length ? detLink(channelLabel.toLowerCase(), null) : ''}</td></tr>
+        ${noMatch? `<tr><td colspan="5" style="color:var(--text-dim); font-size:12px;">+ ${fmtNum(noMatch)} عرض مفيهم تطابق مع ${channelLabel} خالص</td></tr>` : ''}
         </tbody>`;
     }
     renderDataMonthTable('data-month-received-table', 'data-month-received-title', 'receivedFirstContactMonth', 'Received');
@@ -5137,13 +5169,13 @@ function renderMoney(){
       const entries = Array.from(byM.entries()).sort((x,y)=> x[0] < y[0] ? 1 : -1);
       const noMatch = curNewSale.length - matched.length;
       document.getElementById('data-month-combined-table').innerHTML = `
-        <thead><tr><th>شهر أول ظهور العميل</th><th>عدد العملاء</th><th>الإيراد</th><th>%</th><th>منهم ظاهر في Received</th><th>منهم ظاهر في Leads</th></tr></thead>
+        <thead><tr><th>شهر أول ظهور العميل</th><th>عدد العملاء</th><th>الإيراد</th><th>%</th><th>منهم ظاهر في Received</th><th>منهم ظاهر في Leads</th><th></th></tr></thead>
         <tbody>${entries.map(([m,r])=>`<tr>
           <td>${monthLabel(m)} ${m===curMonth?'<span class="pill match">جديد</span>':'<span class="pill fallback">قديم</span>'}</td>
           <td>${fmtNum(r.who.size)}</td><td><b>${fmtMoney(r.rev)}</b></td><td>${fmtPct(total? r.rev/total*100 : 0)}</td>
-          <td>${fmtMoney(r.recv)}</td><td>${fmtMoney(r.leads)}</td></tr>`).join('') || emptyRow(6,'لا توجد بيانات')}
-        <tr style="border-top:2px solid var(--border);"><td><b>الإجمالي (مطابق)</b></td><td><b>${fmtNum(new Set(matched.map((p,i)=>p.phone||('row'+i))).size)}</b></td><td><b>${fmtMoney(total)}</b></td><td><b>100%</b></td><td></td><td></td></tr>
-        ${noMatch? `<tr><td colspan="6" style="color:var(--text-dim); font-size:12px;">+ ${fmtNum(noMatch)} عرض مفيهم تطابق مع Leads ولا Received خالص (إيرادهم ${fmtMoney(curNewSale.filter(p=>!firstOf(p)).reduce((x,p)=>x+p.amount,0))})</td></tr>` : ''}
+          <td>${fmtMoney(r.recv)}</td><td>${fmtMoney(r.leads)}</td><td>${detLink('combined', m)}</td></tr>`).join('') || emptyRow(7,'لا توجد بيانات')}
+        <tr style="border-top:2px solid var(--border);"><td><b>الإجمالي (مطابق)</b></td><td><b>${fmtNum(new Set(matched.map((p,i)=>p.phone||('row'+i))).size)}</b></td><td><b>${fmtMoney(total)}</b></td> <td><b>100%</b></td><td></td><td></td><td>${matched.length ? detLink('combined', null) : ''}</td></tr>
+        ${noMatch? `<tr><td colspan="7" style="color:var(--text-dim); font-size:12px;">+ ${fmtNum(noMatch)} عرض مفيهم تطابق مع Leads ولا Received خالص (إيرادهم ${fmtMoney(curNewSale.filter(p=>!firstOf(p)).reduce((x,p)=>x+p.amount,0))})</td></tr>` : ''}
         </tbody>`;
     })();
   } else {
